@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN" data-ui="next" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browser-go 控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23005b94'/%3E%3Ctext x='32' y='43' font-size='32' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3Ego%3C/text%3E%3C/svg%3E">
+<script>try{var q=new URLSearchParams(location.search),u=q.get("ui")||localStorage.getItem("go-panel-ui"),t=q.get("theme")||localStorage.getItem("go-panel-theme");if(u)document.documentElement.setAttribute("data-ui",u);if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<svg class="svg-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l2-2A5 5 0 0 0 12.4 4.4l-1.2 1.2"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2A5 5 0 0 0 11.6 19.6l1.2-1.2"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.2-7 10-4-1.8-7-5.4-7-10V6z"/><path d="M9.5 12l1.8 1.8 3.4-3.6"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 0-4H12a2 2 0 0 1 0-4h6a3 3 0 0 0 3-3 7 7 0 0 0-9-7z"/><circle cx="7.5" cy="11" r="1"/><circle cx="9.5" cy="7" r="1"/><circle cx="14" cy="7" r="1"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16"/><path d="M20 20v-4h-4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></symbol>
+</svg>
+
+<div class="shell">
+
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">bg</div>
+      <div class="brand-text">
+        <div class="brand-name">browser-go</div>
+        <div class="brand-sub">本地代理内核管理</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <a class="nav-item active" href="#objects" data-view="objects"><svg class="ico"><use href="#i-window"/></svg><span class="txt">代理对象</span></a>
+      <a class="nav-item" href="#kernels" data-view="kernels"><svg class="ico"><use href="#i-cpu"/></svg><span class="txt">原有内核</span></a>
+      <a class="nav-item" href="#nodes" data-view="nodes"><svg class="ico"><use href="#i-globe"/></svg><span class="txt">节点管理</span></a>
+      <a class="nav-item" href="#logs" data-view="logs"><svg class="ico"><use href="#i-terminal"/></svg><span class="txt">实时日志</span></a>
+      <a class="nav-item" href="#service" data-view="service"><svg class="ico"><use href="#i-shield"/></svg><span class="txt">服务参数</span></a>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-status"><span class="status-dot" id="side-dot"></span><span id="side-status-text">正在连接服务</span></div>
+      <div class="side-meta">仅监听 127.0.0.1 · 零第三方依赖</div>
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn menu-btn" id="menu-btn" title="展开 / 收起导航" aria-label="展开或收起导航"><svg class="ico"><use href="#i-menu"/></svg></button>
+        <div class="crumb"><span>控制台</span><span class="crumb-sep">/</span><strong id="crumb-current">代理对象</strong></div>
+      </div>
+      <div class="topbar-right">
+        <span class="pill" id="svc">连接中…</span>
+        <button class="icon-btn" id="skin-btn" title="切换配色方案" aria-label="切换配色方案"><svg class="ico"><use href="#i-palette"/></svg></button>
+        <button class="icon-btn" id="theme-btn" title="切换明暗主题" aria-label="切换明暗主题"><svg class="ico"><use href="#i-moon"/></svg></button>
+      </div>
+    </header>
+
+    <main>
+
+      <!-- ============ 内核 ============ -->
+      <section class="view" id="sec-kernels">
+        <div class="page-head">
+          <div><h1 class="page-title">原有内核</h1><p class="page-desc">选哪个内核 + 这个内核的更新。点卡片即切换：停掉另一条线的内核后启动这一条（两条线共用统一端口 17890，不能同时运行）；启停也由「代理对象」页负责。</p></div>
+        </div>
+
+        <div class="card pick-box">
+          <div class="pick-head"><div><h2>全部内核 <span class="pick-hint">点一下即切换</span></h2></div></div>
+          <div id="kernel-picks-k" class="pick-grid"></div>
+          <p class="hint" id="kernel-picks-note-k">读取中…</p>
+        </div>
+
+        <div class="card">
+          <h2>当前内核的更新方式</h2>
+          <div class="btns"><button onclick="loadMatrix()"><svg class="ico"><use href="#i-refresh"/></svg>刷新矩阵</button></div>
+          <div class="table-wrap"><table id="kernel-update-matrix" class="matrix-table"></table></div>
+          <p class="hint">只显示当前内核可用的更新方式；切换内核即看对应的方式。点「测试」只联网校验，点「拉取」下载到暂存并在下方确认框显示新旧 diff，必须点「确认落盘」才写入 runtime\active\。</p>
+        </div>
+
+        <div class="card" id="upd-diff-box" style="display:none">
+          <h2>更新确认（确认后才落盘）</h2>
+          <pre id="upd-diff" class="raw"></pre>
+          <div class="btns">
+            <button class="btn-primary" onclick="updCommit()">确认落盘</button>
+            <button onclick="updCancel()">取消</button>
+          </div>
+        </div>
+
+        <div class="card card-tip">
+          <h2>路径与配置不用你填</h2>
+          <p class="hint">每个内核的 exe、参数、生效配置都取 go 自己的 <code>kernels\&lt;内核&gt;\</code> 与 <code>runtime\active\&lt;内核&gt;.*</code>；缺的生效副本面板启动时自动补齐。下面的路径模板表只是内部排错用，默认收起。</p>
+        </div>
+
+        <details class="raw-fold fold-card">
+          <summary>内部：内核路径 / 参数模板（一般不用改）</summary>
+          <div class="card">
+            <h2>预设列表</h2>
+            <div class="table-wrap"><table id="tbl-kernels"></table></div>
+            <div class="btns">
+              <button onclick="addRow('kernels')">新增预设</button>
+              <button class="btn-primary" onclick="saveCfg()">保存配置</button>
+              <button onclick="exportCfg()">导出配置</button>
+              <button onclick="document.getElementById('import-file').click()">导入配置</button>
+              <input type="file" id="import-file" style="display:none" onchange="importCfg(this)">
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- ============ 节点管理 ============ -->
+      <section class="view" id="sec-nodes">
+        <div class="page-head">
+          <div><h1 class="page-title">节点管理</h1><p class="page-desc">本地节点池：文件 <code>runtime\pools\nodes.json</code> + <code>pool.json</code>，由 nodes.py 生成。它与「原有内核」互斥，同一时间只运行一个（两者共用统一端口 127.0.0.1:17890）。</p></div>
+        </div>
+
+        <div class="card">
+          <h2>节点池 <span class="pick-hint">延迟取最近一次 clash_api 实测，毫秒</span></h2>
+          <div class="btns">
+            <button id="node-power" onclick="togglePool()">启动节点池</button>
+            <button onclick="updateSubs()"><svg class="ico"><use href="#i-refresh"/></svg>更新订阅</button>
+            <button onclick="testNodes()">全量测速</button>
+            <button id="node-auto" onclick="useNode('')">自动（最快）</button>
+            <button class="btn-primary" onclick="applyPool()">一键生成并应用</button>
+            <button onclick="buildOnly()">仅生成配置</button>
+            <button onclick="addNodeForm()"><svg class="ico"><use href="#i-plus"/></svg>添加节点</button>
+          </div>
+          <p class="hint" id="nodes-meta">读取中…</p>
+          <div class="table-wrap"><table id="tbl-nodes"></table></div>
+          <p class="hint">「启动节点池 / 停止节点池」只启停内核、不重建配置（秒起）；「一键生成并应用」会先重建 pool.json 再停掉在跑的内核、起节点池（断网十几秒）；「仅生成配置」只重建 pool.json，不启停。</p>
+        </div>
+
+        <div class="card card-tip">
+          <h2>池与内核的关系</h2>
+          <p class="hint">节点池把 nodes.json 里启用的节点编译成一份 sing-box 配置：每个节点 1 条 outbound，外加 selector <code>proxy</code>、urltest <code>auto</code>（5 分钟一轮）、<code>direct</code>、<code>block</code>，<code>route.final=proxy</code>。它在「原有内核」页表现为 <code>pool</code> 预设，因此与原有的远端模板内核不能同时运行。</p>
+        </div>
+
+        <details class="raw-fold fold-card">
+          <summary>内部：pool.json 路径 / 上次生成时间 / clash_api</summary>
+          <div class="card">
+            <div class="status-grid" id="nodes-raw"></div>
+            <p class="hint">测速与自动选择依赖内核自带的 clash_api；内核没跑时测速会直接报错，属正常。</p>
+          </div>
+        </details>
+      </section>
+
+      <!-- ============ 代理对象 ============ -->
+      <section class="view active" id="sec-objects">
+        <div class="page-head">
+          <div><h1 class="page-title">代理对象</h1><p class="page-desc">点「关闭」关掉代理（停内核并还原系统代理）；点任意被代理对象（可多选）即启动当前内核并代理它。</p></div>
+          <div class="page-actions"><button onclick="scanBrowsers()"><svg class="ico"><use href="#i-refresh"/></svg>扫描浏览器</button></div>
+        </div>
+
+        <div class="card">
+          <h2>代理对象 <span class="pick-hint">点方块即生效，可多选；每块可编辑 / 删除</span></h2>
+          <div class="btns">
+            <span class="hint" id="objects-note">读取中…</span>
+          </div>
+          <div class="pick-grid" id="objects-grid"></div>
+        </div>
+
+        <div class="card" id="pipeline-card">
+          <h2>当前运行链路 <span class="chain-live">每 3 秒刷新</span></h2>
+          <div id="pipeline-chain" class="chain-text">读取中…</div>
+          <div id="pipeline-steps" class="chain-steps"></div>
+          <div id="pipeline-detail" class="chain-detail"></div>
+          <p class="hint" id="pipeline-next"></p>
+        </div>
+
+        <div class="card">
+          <h2>运行状态与出口</h2>
+          <div class="status-grid" id="status-extra"></div>
+          <div class="btns">
+            <button class="btn-primary" onclick="probeOutlet()"><svg class="ico"><use href="#i-globe"/></svg>测出口（会联网）</button>
+            <label>探测地址 <input id="probe-url" size="42" placeholder="留空=gstatic 204；填 https://api.ipify.org?format=json 看出口 IP"></label>
+            <span class="probe-note" id="outlet-result">尚未探测</span>
+          </div>
+          <p class="hint">出口探测只在点击时联网一次；用 Python TLS 栈判定（curl 在此链路会假阴性）。系统代理当前值直接读 HKCU 注册表。</p>
+        </div>
+
+        <div class="card card-tip">
+          <h2>同时代理多个对象</h2>
+          <p class="hint">点选多个浏览器对象，它们会各自以独立进程 + 独立 profile 同时走 <code>127.0.0.1:17890</code>；「系统全局 HKCU」也可作为其中一个开关叠加（会让本机所有读系统代理的程序都走代理，覆盖更广）。切换对象时未变化的浏览器不会重启，只有新增 / 移除的才动。</p>
+        </div>
+      </section>
+
+      <!-- 代理对象：新建 / 编辑 弹窗 -->
+      <div class="modal-backdrop" id="obj-backdrop" onclick="if(event.target===this)closeObjModal()">
+        <div class="modal" id="obj-modal">
+          <div class="modal-head">
+            <h2 id="obj-form-title">新建代理对象</h2>
+            <button class="modal-x" onclick="closeObjModal()" aria-label="关闭">×</button>
+          </div>
+          <div class="grid3">
+            <label>名称（自定义命名）<input id="obj-name" placeholder="例如：调试 Edge"></label>
+            <label>exe 路径
+              <select id="obj-select" onchange="onObjSelect()">
+                <option value="">— 手动填写或扫描后选择 —</option>
+              </select>
+            </label>
+            <label>手动填路径 <input id="obj-path" placeholder="C:\...\msedge.exe"></label>
+            <label>独立 profile <input id="obj-profile" placeholder="留空自动在 runtime\browser-profiles\ 生成"></label>
+            <label>--proxy-server <input id="obj-proxy" placeholder="留空按入站协议自动生成"></label>
+            <label>起始页 <input id="obj-home" value="about:blank"></label>
+            <label class="full">附加参数 <input id="obj-extra" placeholder="可选"></label>
+          </div>
+          <p class="hint">每个对象有自己固定的 profile 目录，启动即带 <code>--user-data-dir</code> + <code>--proxy-server</code>，互不干扰；这正是「先建这个 profile、再配置该 profile 的代理」。</p>
+          <div class="btns">
+            <input type="hidden" id="obj-id">
+            <button class="btn-primary" onclick="saveObject()">保存对象</button>
+            <button class="btn-danger" id="obj-del-btn" style="display:none" onclick="deleteObjectFromModal()">删除此对象</button>
+            <button onclick="resetObjForm()">清空表单</button>
+            <button onclick="closeObjModal()">取消</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ 服务参数 ============ -->
+      <section class="view" id="sec-service">
+        <div class="page-head">
+          <div><h1 class="page-title">服务自身参数</h1><p class="page-desc">面板服务绑定、认证与快照保留策略。</p></div>
+        </div>
+        <div class="card">
+          <h2>服务设置</h2>
+          <div class="grid3">
+            <label>绑定地址 <input data-single="service.bind"></label>
+            <label>面板端口 <input data-single="service.port" type="number"></label>
+            <label><input type="checkbox" data-single="service.allow_lan"> 允许局域网访问</label>
+            <label><input type="checkbox" data-single="service.auth_enabled"> 启用简单认证</label>
+            <label>认证令牌 <input data-single="service.auth_token" type="password"></label>
+            <label>快照保留份数 <input data-single="snapshots.keep" type="number"></label>
+          </div>
+          <div class="btns"><button class="btn-primary" onclick="saveCfg()">保存配置</button></div>
+          <p class="hint">面板默认只绑 127.0.0.1。改端口后需重启面板服务才生效。</p>
+        </div>
+      </section>
+
+      <!-- ============ 实时日志 ============ -->
+      <section class="view" id="sec-logs">
+        <div class="page-head">
+          <div><h1 class="page-title">实时日志</h1><p class="page-desc">面板动作与内核输出，只记录动作与来源标识，不写入节点内容或凭据。</p></div>
+        </div>
+        <div class="card">
+          <h2>最近记录</h2>
+          <div class="btns"><button onclick="loadLogs()">刷新日志</button></div>
+          <pre id="pre-logs" class="raw"></pre>
+        </div>
+
+        <details class="card card-debug">
+          <summary>原始状态（调试用）</summary>
+          <div id="state" class="state-grid"></div>
+          <pre id="state-raw" class="state-raw"></pre>
+        </details>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+<script src="/static/ui.js"></script>
+</body>
+</html>

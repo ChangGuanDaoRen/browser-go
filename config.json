@@ -1,0 +1,539 @@
+{
+  "version": 1,
+  "service": {
+    "bind": "127.0.0.1",
+    "port": 8801,
+    "allow_lan": false,
+    "auth_enabled": false,
+    "auth_token": ""
+  },
+  "proxy": {
+    "unified_port": 17890,
+    "scope": "system",
+    "browser": {
+      "path": "",
+      "user_data_dir": "",
+      "proxy_server": "",
+      "extra_args": ""
+    },
+    "system": {
+      "remember_original": true
+    },
+    "browsers": [
+      {
+        "id": "chrome",
+        "label": "Google Chrome",
+        "path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "builtin": true
+      },
+      {
+        "id": "edge",
+        "label": "Microsoft Edge",
+        "path": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "builtin": true
+      }
+    ],
+    "objects": [],
+    "active_objects": [
+      "system"
+    ]
+  },
+  "kernels": [
+    {
+      "id": "clash-meta",
+      "label": "clash.meta",
+      "exe": "kernels\\clash-meta\\clash.meta-windows-386.exe",
+      "args_template": "-f {config}",
+      "port": 17890,
+      "config_path": "kernels\\clash-meta\\config.yaml",
+      "work_dir": "kernels\\clash-meta",
+      "port_path": "",
+      "note": "旧脚本用 -d 目录；实测 Mihomo Meta v1.19.27 的 -h 明确支持 -f <file>，故改为指向 runtime 端口副本。入站为 HTTP/SOCKS5 混合，浏览器与系统全局都可用。",
+      "protocol": "mixed",
+      "prepare_commands": []
+    },
+    {
+      "id": "xray",
+      "label": "Xray",
+      "exe": "kernels\\xray\\xray.exe",
+      "args_template": "-c {config}",
+      "port": 17890,
+      "config_path": "kernels\\xray\\config.json",
+      "work_dir": "kernels\\xray",
+      "port_path": "",
+      "note": "旧脚本原形式。配置有 socks + http 两个入站，自动改写只动 mixed/http 入站，避免两个入站抢同一端口；若日后改成纯 socks 配置，请把 protocol 改为 socks5。",
+      "protocol": "http",
+      "prepare_commands": []
+    },
+    {
+      "id": "hysteria",
+      "label": "hysteria",
+      "exe": "kernels\\hysteria\\hysteria-tun-windows-6.0-386.exe",
+      "args_template": "-c {config}",
+      "port": 17890,
+      "config_path": "kernels\\hysteria\\config.json",
+      "work_dir": "kernels\\hysteria",
+      "port_path": "socks5.listen",
+      "note": "端口写在 socks5.listen 字符串（host:port）里，靠 port_path 精确改写。只提供 SOCKS5：浏览器自动写 socks5://，系统全局 HKCU 不适用。",
+      "protocol": "socks5",
+      "prepare_commands": []
+    },
+    {
+      "id": "hysteria2",
+      "label": "hysteria2",
+      "exe": "kernels\\hysteria2\\hysteria2.exe",
+      "args_template": "-c {config}",
+      "port": 17890,
+      "config_path": "kernels\\hysteria2\\config.json",
+      "work_dir": "kernels\\hysteria2",
+      "port_path": "socks5.listen",
+      "note": "端口写在 socks5.listen 字符串（host:port）里。只提供 SOCKS5：浏览器自动写 socks5://，系统全局 HKCU 不适用。",
+      "protocol": "socks5",
+      "prepare_commands": []
+    },
+    {
+      "id": "singbox",
+      "label": "sing-box",
+      "exe": "kernels\\singbox\\sing-box.exe",
+      "args_template": "run -c {config}",
+      "port": 17890,
+      "config_path": "kernels\\singbox\\config.json",
+      "work_dir": "kernels\\singbox",
+      "port_path": "",
+      "note": "旧脚本原形式，入站 type=mixed（inbounds.listen_port）。HTTP/SOCKS5 混合，浏览器与系统全局都可用。",
+      "protocol": "mixed",
+      "prepare_commands": []
+    },
+    {
+      "id": "naiveproxy",
+      "label": "naiveproxy",
+      "exe": "kernels\\naiveproxy\\naive.exe",
+      "args_template": "{config}",
+      "port": 17890,
+      "config_path": "kernels\\naiveproxy\\config.json",
+      "work_dir": "kernels\\naiveproxy",
+      "port_path": "listen",
+      "note": "旧脚本用位置参数；端口在 listen 的 socks://host:port 字符串里，只替换末尾端口、保留 scheme。系统全局 HKCU 不适用。",
+      "protocol": "socks5",
+      "prepare_commands": []
+    },
+    {
+      "id": "juicity",
+      "label": "juicity",
+      "exe": "kernels\\juicity\\juicity-client.exe",
+      "args_template": "run -c {config}",
+      "port": 17890,
+      "config_path": "kernels\\juicity\\config.json",
+      "work_dir": "kernels\\juicity",
+      "port_path": "listen",
+      "note": "旧脚本原形式；端口在 listen 的 host:port 字符串里。入站按 SOCKS5 处理（未联网实测，存疑）；系统全局 HKCU 不适用。",
+      "protocol": "socks5",
+      "prepare_commands": []
+    },
+    {
+      "id": "mieru",
+      "label": "mieru",
+      "exe": "kernels\\mieru\\mieru.exe",
+      "args_template": "start",
+      "port": 17890,
+      "config_path": "kernels\\mieru\\config.json",
+      "work_dir": "kernels\\mieru",
+      "port_path": "socks5Port",
+      "note": "旧脚本是 apply config -> start 两步；本版由 prepare_commands 先落配置，再 Popen start。start 可能 daemon 化，PID 回收未必覆盖后台服务，停止后请自行核对进程。",
+      "protocol": "socks5",
+      "prepare_commands": [
+        "{exe} apply config {config}"
+      ]
+    },
+    {
+      "id": "shadowquic",
+      "label": "shadowquic",
+      "exe": "kernels\\shadowquic\\shadowquic.exe",
+      "args_template": "-c {config}",
+      "port": 17890,
+      "config_path": "kernels\\shadowquic\\client.yaml",
+      "work_dir": "kernels\\shadowquic",
+      "port_path": "bind-addr",
+      "note": "旧脚本原形式；配置是合法 YAML，端口在 bind-addr 的 host:port 里。只提供 SOCKS5，系统全局 HKCU 不适用。",
+      "protocol": "socks5",
+      "prepare_commands": []
+    },
+    {
+      "id": "psiphon",
+      "label": "psiphon",
+      "exe": "kernels\\psiphon\\psiphon3.exe",
+      "args_template": "",
+      "port": 17890,
+      "config_path": "",
+      "work_dir": "kernels\\psiphon",
+      "port_path": "",
+      "note": "无外部配置文件、旧脚本也没有 --proxy-server，监听端口由程序内部决定。统一端口不适用，面板会明确拒绝启动，请单独使用。",
+      "protocol": "internal",
+      "prepare_commands": []
+    },
+    {
+      "id": "pool",
+      "label": "节点池（sing-box）",
+      "exe": "kernels\\singbox\\sing-box.exe",
+      "args_template": "run -c {config}",
+      "port": 17890,
+      "config_path": "runtime\\pools\\pool.json",
+      "work_dir": "kernels\\singbox",
+      "port_path": "",
+      "note": "阶段1产出的多节点池：mixed 入站监听统一端口，selector proxy + urltest auto，clash_api 127.0.0.1:9090。文件由 nodes.py 生成，请勿手改；重建走 nodes.py build。",
+      "protocol": "mixed",
+      "prepare_commands": []
+    }
+  ],
+  "param_templates": [
+    {
+      "id": "dir",
+      "label": "目录式 -d {dir}",
+      "template": "-d {dir}",
+      "note": "参考旧项目 clash.meta 的启动形式；exe 路径由使用者自填"
+    },
+    {
+      "id": "run-c",
+      "label": "run -c {config}",
+      "template": "run -c {config}",
+      "note": "参考旧项目 sing-box 的启动形式"
+    },
+    {
+      "id": "c",
+      "label": "-c {config}",
+      "template": "-c {config}",
+      "note": "参考旧项目 shadowquic 的启动形式"
+    }
+  ],
+  "sources": [
+    {
+      "id": "main-gitlab",
+      "label": "主源",
+      "base_url": "https://gitlab.com/free9999/ipupdate/-/raw/master",
+      "enabled": true,
+      "status": "可用",
+      "last_ok": "2026-11-26 20:50:16",
+      "last_error": "",
+      "verify_tls": true
+    },
+    {
+      "id": "backup-678",
+      "label": "备用源",
+      "base_url": "https://www.67867867.xyz/Alvin9999/PAC/refs/heads/master",
+      "enabled": true,
+      "status": "可用",
+      "last_ok": "2026-11-14 21:22:16",
+      "last_error": "",
+      "verify_tls": true
+    }
+  ],
+  "templates": [
+    {
+      "id": "tpl-clashmeta2",
+      "preset_id": "clash-meta",
+      "source_id": "main-gitlab",
+      "channel": "clash.meta2",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "target_file": "config.yaml",
+      "enabled": true,
+      "note": "主源 · clash.meta2 · 槽位 1~6 · config.yaml"
+    },
+    {
+      "id": "tpl-clashmeta2-bak",
+      "preset_id": "clash-meta",
+      "source_id": "backup-678",
+      "channel": "clash.meta2",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "target_file": "config.yaml",
+      "enabled": true,
+      "note": "备用源 · clash.meta2 · 槽位 1~6 · config.yaml"
+    },
+    {
+      "id": "tpl-xray-main",
+      "preset_id": "xray",
+      "source_id": "main-gitlab",
+      "channel": "xray",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · xray · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-xray-bak",
+      "preset_id": "xray",
+      "source_id": "backup-678",
+      "channel": "xray",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · xray · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-hysteria-main",
+      "preset_id": "hysteria",
+      "source_id": "main-gitlab",
+      "channel": "hysteria",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · hysteria · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-hysteria-bak",
+      "preset_id": "hysteria",
+      "source_id": "backup-678",
+      "channel": "hysteria",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · hysteria · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-hysteria2-main",
+      "preset_id": "hysteria2",
+      "source_id": "main-gitlab",
+      "channel": "hysteria2",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · hysteria2 · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-hysteria2-bak",
+      "preset_id": "hysteria2",
+      "source_id": "backup-678",
+      "channel": "hysteria2",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · hysteria2 · 槽位 1~4 · config.json"
+    },
+    {
+      "id": "tpl-singbox",
+      "preset_id": "singbox",
+      "source_id": "main-gitlab",
+      "channel": "singbox",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · singbox · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-singbox-bak",
+      "preset_id": "singbox",
+      "source_id": "backup-678",
+      "channel": "singbox",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · singbox · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-naiveproxy-main",
+      "preset_id": "naiveproxy",
+      "source_id": "main-gitlab",
+      "channel": "naiveproxy",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · naiveproxy · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-naiveproxy-bak",
+      "preset_id": "naiveproxy",
+      "source_id": "backup-678",
+      "channel": "naiveproxy",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · naiveproxy · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-juicity-main",
+      "preset_id": "juicity",
+      "source_id": "main-gitlab",
+      "channel": "juicity",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · juicity · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-juicity-bak",
+      "preset_id": "juicity",
+      "source_id": "backup-678",
+      "channel": "juicity",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · juicity · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-mieru-main",
+      "preset_id": "mieru",
+      "source_id": "main-gitlab",
+      "channel": "mieru",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "主源 · mieru · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-mieru-bak",
+      "preset_id": "mieru",
+      "source_id": "backup-678",
+      "channel": "mieru",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "config.json",
+      "enabled": true,
+      "note": "备用源 · mieru · 槽位 1~2 · config.json"
+    },
+    {
+      "id": "tpl-shadowquic",
+      "preset_id": "shadowquic",
+      "source_id": "main-gitlab",
+      "channel": "shadowquic",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "client.yaml",
+      "enabled": true,
+      "note": "主源 · shadowquic · 槽位 1~2 · client.yaml"
+    },
+    {
+      "id": "tpl-shadowquic-bak",
+      "preset_id": "shadowquic",
+      "source_id": "backup-678",
+      "channel": "shadowquic",
+      "variant": "ipp",
+      "path_pattern": "backup/img/1/2/ipp/{channel}/{n}/{file}",
+      "slots": [
+        1,
+        2
+      ],
+      "target_file": "client.yaml",
+      "enabled": true,
+      "note": "备用源 · shadowquic · 槽位 1~2 · client.yaml"
+    }
+  ],
+  "update": {
+    "enabled": false,
+    "confirm_each_time": true,
+    "background_auto": false,
+    "skip_update_default": true,
+    "verify_tls": true,
+    "min_size": 64,
+    "max_size": 2097152
+  },
+  "snapshots": {
+    "keep": 10
+  },
+  "runtime": {
+    "dir": "runtime",
+    "port_only_copy": true
+  },
+  "tun_enabled": false
+}

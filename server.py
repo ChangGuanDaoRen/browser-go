@@ -1,0 +1,257 @@
+"""go 控制面板的 HTTP 层：路由、鉴权、参数校验，动作统一转给 core。
+
+默认只绑 127.0.0.1:8801；认证、局域网访问都由 config.json 显式开启。
+"""
+from __future__ import annotations
+
+import atexit
+import json
+import mimetypes
+import socket
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import core
+
+HERE = Path(__file__).resolve().parent
+STATIC = HERE / "static"
+MAX_BODY = 2 * 1024 * 1024
+C = core.Core()
+# 默认全部使用 go 自带配置：缺生效副本时自动从 kernels\ 原件补齐，不需要用户填路径模板。
+try:
+    C.local_ensure()
+except Exception:
+    pass
+
+
+def public_config(cfg):
+    """面板认证令牌不回发给页面，避免出现在浏览器可见的响应里。"""
+    out = json.loads(json.dumps(cfg))
+    if out.get("service", {}).get("auth_token"):
+        out["service"]["auth_token"] = "***"
+    return out
+
+
+def dispatch(name, params):
+    p = params or {}
+    table = {
+        "state": lambda: {"ok": True, "state": C.state()},
+        "kernel.start": lambda: C.start(p.get("preset_id")),
+        "kernel.stop": lambda: C.stop(),
+        "all.off": lambda: C.all_off(),
+        "proxy.restore": lambda: C.restore_proxy(),
+        "proxy.scope": lambda: C.set_scope(p.get("scope"), p.get("browser")),
+        "config.text": lambda: C.config_text(p.get("preset_id")),
+        "config.save_text": lambda: C.config_save_text(p.get("preset_id"), p.get("text", "")),
+        "source.test": lambda: C.source_test(p.get("template_id"), p.get("slot", 1)),
+        "config.prepare": lambda: C.prepare_fetch(p.get("template_id"), p.get("slot", 1), p.get("preset_id")),
+        "config.commit": lambda: C.commit(p.get("token", "")),
+        "log.tail": lambda: {"ok": True, "lines": C.log_tail(p.get("n", 80))},
+        # 第二轮：全通道更新矩阵、显式出口探测
+        "update.matrix": lambda: C.update_matrix(),
+        "browser.list": lambda: C.browser_list(),
+        "browser.scan": lambda: C.browser_scan(),
+        "outlet.probe": lambda: C.outlet_probe(p.get("url"), p.get("timeout", 6)),
+        # 第四轮：把「被代理对象 / 内核」做成点选即切的操作台，内部模板不再暴露
+        "target.list": lambda: C.targets(),
+        "target.switch": lambda: C.switch_target(p.get("target_id")),
+        "targets.set_active": lambda: C.set_active_objects(p.get("ids") or []),
+        "kernel.switch": lambda: C.switch_kernel(p.get("preset_id")),
+        "kernel.select": lambda: C.select_kernel(p.get("preset_id")),
+        "local.ensure": lambda: C.local_ensure(),
+        # 第五轮：可新建/删除/重命名的具名代理对象，支持同时代理多个对象
+        "object.add": lambda: C.object_add(p.get("obj") or {}),
+        "object.update": lambda: C.object_update(p.get("id"), p.get("patch") or {}),
+        "object.delete": lambda: C.object_delete(p.get("id")),
+        # 阶段 4：节点池（与「原有内核」互斥）与当前模式查询
+        "nodes.state": lambda: C.nodes_state(),
+        "nodes.test": lambda: C.nodes_test(),
+        "nodes.add": lambda: C.nodes_add(p.get("node") or {}),
+        "nodes.delete": lambda: C.nodes_delete(p.get("tag")),
+        "nodes.patch": lambda: C.nodes_patch(p.get("tag"), p.get("patch") or {}),
+        "nodes.update": lambda: C.nodes_update(),
+        "pool.build": lambda: C.pool_build(),
+        "pool.select": lambda: C.pool_select(p.get("tag")),
+        "pool.apply": lambda: C.pool_apply(bool(p.get("full"))),
+        "kernel.apply": lambda: C.kernel_apply(p.get("preset")),
+        "mode.get": lambda: C.mode(),
+    }
+    fn = table.get(name)
+    if not fn:
+        return {"ok": False, "error": f"未知动作 {name}"}
+    try:
+        return fn()
+    except Exception as e:
+        C.log(f"动作 {name} 异常：{type(e).__name__}: {e}")
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "go-panel/1"
+
+    def log_message(self, fmt, *args):
+        # 默认实现会把完整 URL 打到 stderr，这里只留方法和状态码。
+        try:
+            sys.stderr.write("%s - %s\n" % (self.command, fmt % args))
+        except Exception:
+            pass
+
+    def _send(self, code, obj, ctype="application/json; charset=utf-8"):
+        body = obj if isinstance(obj, bytes) else json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _host_ok(self):
+        if C.config["service"].get("allow_lan"):
+            return True
+        host = self.headers.get("Host", "").split(":")[0].strip("[]")
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _auth_ok(self):
+        svc = C.config["service"]
+        if not svc.get("auth_enabled"):
+            return True
+        return self.headers.get("Authorization", "") == "Bearer " + svc.get("auth_token", "")
+
+    def _guard(self):
+        if not self._host_ok():
+            self._send(403, {"ok": False, "error": "Host 不在允许范围（默认仅本机访问）"})
+            return False
+        if not self._auth_ok():
+            self._send(401, {"ok": False, "error": "需要面板认证令牌"})
+            return False
+        return True
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if n <= 0 or n > MAX_BODY:
+            return None
+        raw = self.rfile.read(n)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None
+
+    def _static(self, rel):
+        target = (HERE / rel).resolve()
+        allowed = (STATIC.resolve(), HERE.resolve())
+        if target.parent not in allowed or not target.is_file():
+            return self._send(404, {"ok": False, "error": "not found"})
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or "javascript" in ctype:
+            ctype += "; charset=utf-8"
+        self._send(200, target.read_bytes(), ctype)
+
+    def do_GET(self):
+        if not self._guard():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/":
+            return self._static("panel.html")
+        if path.startswith("/static/"):
+            return self._static(path.lstrip("/"))
+        if path == "/api/state":
+            return self._send(200, {"ok": True, "state": C.state()})
+        if path == "/api/config":
+            return self._send(200, {"ok": True, "config": public_config(C.config)})
+        if path == "/api/logs":
+            return self._send(200, {"ok": True, "lines": C.log_tail(120)})
+        if path == "/api/matrix":
+            return self._send(200, C.update_matrix())
+        if path == "/api/browsers":
+            return self._send(200, C.browser_list())
+        if path == "/api/targets":
+            return self._send(200, C.targets())
+        if path == "/api/nodes":
+            # 节点列表在 core.nodes_state() 里已脱敏：不含 raw_uri，凭据字段一律 ****
+            return self._send(200, C.nodes_state())
+        return self._send(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        if not self._guard():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path != "/api/action":
+            return self._send(404, {"ok": False, "error": "not found"})
+        body = self._body()
+        if not isinstance(body, dict):
+            return self._send(400, {"ok": False, "error": "请求体必须是 JSON 对象且不超过 2 MB"})
+        return self._send(200, dispatch(str(body.get("action", "")), body.get("params")))
+
+    def do_PUT(self):
+        if not self._guard():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if path != "/api/config":
+            return self._send(404, {"ok": False, "error": "not found"})
+        body = self._body()
+        if not isinstance(body, dict):
+            return self._send(400, {"ok": False, "error": "请求体必须是 JSON 对象"})
+        if isinstance(body.get("service"), dict) and body["service"].get("auth_token") == "***":
+            body["service"]["auth_token"] = C.config["service"].get("auth_token", "")
+        return self._send(200, C.save_config(body))
+
+
+def main():
+    svc = C.config["service"]
+    bind = "0.0.0.0" if svc.get("allow_lan") else svc.get("bind", "127.0.0.1")
+    port = int(svc["port"])
+    # 可选 --port N：只覆盖本次绑定的端口（验收时在 8802 起临时实例，不动 config.json）
+    argv = sys.argv[1:]
+    if "--port" in argv:
+        idx = argv.index("--port")
+        if idx + 1 >= len(argv):
+            print("--port 缺少端口号", file=sys.stderr)
+            return 2
+        try:
+            port = int(argv[idx + 1])
+        except ValueError:
+            print("--port 需要整数端口号", file=sys.stderr)
+            return 2
+    # 防重复启动：HTTPServer 默认 allow_reuse_address，Windows 上能在同一端口绑定两次，
+    # 结果就是两个面板各持一份状态、互相覆盖 state.json。
+    probe = socket.socket()
+    probe.settimeout(0.6)
+    try:
+        probe.connect(("127.0.0.1" if bind in ("0.0.0.0", "127.0.0.1") else bind, port))
+        print(f"端口 {port} 已被占用，可能已有一个面板在跑；不重复启动。", file=sys.stderr)
+        return 1
+    except OSError:
+        pass
+    finally:
+        probe.close()
+
+    atexit.register(C.shutdown)
+    try:
+        srv = ThreadingHTTPServer((bind, port), Handler)
+    except OSError as e:
+        print(f"端口 {port} 无法绑定：{e}", file=sys.stderr)
+        return 1
+    srv.daemon_threads = True
+    print(f"go panel: http://{bind}:{port}  (Ctrl+C 停止：还原系统代理 + 代理对象自动切回「关闭」)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        C.shutdown()
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

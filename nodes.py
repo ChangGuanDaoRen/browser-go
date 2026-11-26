@@ -1,0 +1,623 @@
+"""browser-go 节点池（阶段 1，无 UI）：抓订阅 -> 解析 -> 生成 sing-box 配置；凭据只允许落 nodes.json。"""
+import base64
+import binascii
+import collections
+import hashlib
+import json
+import os
+import re
+import socket
+import sys
+import time
+import urllib.parse as up
+import urllib.request as ur
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+POOL_DIR = os.path.join(HERE, "runtime", "pools")
+NODES_JSON = os.path.join(POOL_DIR, "nodes.json")
+POOL_JSON = os.path.join(POOL_DIR, "pool.json")
+PROXY = "http://127.0.0.1:17890"          # 全机唯一出口，抓源失败时回退用它
+DEFAULT_PORT = 17890
+CLASH_API = "127.0.0.1:9090"
+DELAY_URL = "https://www.gstatic.com/generate_204"
+SUB_SOURCES = [
+    ("pawdroid", "https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub"),
+    ("v2rayfree", "https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub"),
+    ("snakem982", "https://raw.githubusercontent.com/snakem982/proxypool/main/source/v2ray-2.txt"),
+    ("free18", "https://cdn.jsdelivr.net/gh/free18/v2ray@main/v.txt"),
+]
+_LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or os.path.expanduser(os.path.join("~", "AppData", "Local"))
+V2RAYN_DB = os.path.join(_LOCALAPPDATA, "Programs", "v2rayN", "guiConfigs", "guiNDB.db")
+V2RAYN_NOTE = "sing-box 1.13.13 对 xhttp 支持不全"
+DROP_SCHEMES = ("hysteria2", "hy2", "anytls")   # 免费源按委员口径剔除（旧库单独放行）
+SRC_ABBR = {"pawdroid": "pd", "v2rayfree": "vf", "snakem982": "sk", "free18": "f18", "v2rayn": "v2n"}
+
+
+def _raw(url, timeout=8, proxy=None):
+    """取字节。显式给空 ProxyHandler，避免环境 HTTP_PROXY 污染回环请求。"""
+    op = ur.build_opener(ur.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
+    req = ur.Request(url, headers={"User-Agent": "browser-go-nodes/1.0"})
+    with op.open(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _b64_text(raw):
+    """正文疑似 Base64 整包时解码，否则原样返回。"""
+    txt = raw.decode("utf-8", "replace")
+    compact = re.sub(r"\s+", "", txt)
+    if "://" in txt or len(compact) < 32:
+        return txt
+    try:
+        out = base64.b64decode(compact + "=" * (-len(compact) % 4)).decode("utf-8", "replace")
+    except (binascii.Error, ValueError):
+        return txt
+    return out if "://" in out else txt
+
+
+def iter_subs(sources, timeout=8):
+    """按源产出 (source, uri)：先直连、失败再经 17890；单源失败只告警，不中断其余源。"""
+    for item in sources:
+        name, url = (item[0], item[1]) if isinstance(item, (tuple, list)) else \
+            ("sub-" + hashlib.sha1(str(item).encode()).hexdigest()[:8], item)
+        raw, via = None, "direct"
+        for proxy, via in ((None, "direct"), (PROXY, "proxy")):
+            try:
+                raw = _raw(url, timeout, proxy)
+                break
+            except Exception as exc:
+                print("[warn] 源 %s %s 抓取失败: %s" % (name, via, type(exc).__name__), file=sys.stderr)
+        if raw is None:
+            continue
+        lines = [ln.strip() for ln in _b64_text(raw).splitlines() if ln.strip()]
+        print("[fetch] %-10s %-6s bytes=%-6d lines=%d" % (name, via, len(raw), len(lines)))
+        for ln in lines:
+            if "://" in ln and not ln.startswith("#"): yield name, ln
+
+
+def fetch_subs(sources, timeout=8):
+    """所有源展开后的分享链接（Base64 自动解）。"""
+    return [uri for _, uri in iter_subs(sources, timeout)]
+
+
+def _qs(query):
+    return {k.lower(): v for k, v in up.parse_qsl(query, keep_blank_values=True)}
+
+
+def _truthy(v):
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _b64d(s):
+    s = s.strip().replace("-", "+").replace("_", "/")
+    return base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-8", "replace")
+
+
+def _json_or_empty(raw):
+    """宽松解析 JSON 列：坏数据退化成空 dict。"""
+    try:
+        return json.loads(raw or "{}")
+    except Exception:
+        return {}
+
+
+def _node(**kw):
+    """统一内部结构，缺字段给默认值，避免下游 KeyError。"""
+    n = {"type": "", "server": "", "port": 0, "remark": "", "source": "", "uuid": "", "password": "", "method": "",
+         "flow": "", "alter_id": 0, "cipher": "auto", "net": "tcp", "host": "", "path": "", "header_type": "",
+         "tls": False, "reality": False, "sni": "", "alpn": "", "fp": "", "pbk": "", "sid": "", "insecure": False}
+    n.update(kw)
+    n["xhttp"] = str(n["net"]).lower() in ("xhttp", "splithttp")
+    return n
+
+
+def _common(sp, q):
+    """vless/trojan/anytls 共有的 url 字段；各协议只补凭据与少数特例。"""
+    sec = (q.get("security") or "none").lower()
+    return dict(
+        server=sp.hostname or "", port=int(sp.port or 0), net=(q.get("type") or "tcp").lower(),
+        host=q.get("host", ""), path=up.unquote(q.get("path", "")), header_type=q.get("headertype", ""),
+        tls=sec in ("tls", "reality", "xtls"), reality=sec == "reality", sni=q.get("sni") or q.get("peer") or "",
+        alpn=q.get("alpn", ""), fp=q.get("fp") or q.get("fingerprint") or "",
+        insecure=_truthy(q.get("allowinsecure", q.get("insecure", ""))), remark=up.unquote(sp.fragment))
+
+
+def _parse_vmess(uri, source):
+    body = uri[8:].strip()
+    d = json.loads(body if body.endswith("}") else _b64d(body))
+    return _node(
+        type="vmess", server=(d.get("add") or "").strip(), uuid=(d.get("id") or "").strip(),
+        port=int(str(d.get("port") or 0).strip().split(",")[0] or 0), net=(d.get("net") or "tcp").lower(),
+        alter_id=int(str(d.get("aid") or 0).strip() or 0), cipher=(d.get("scy") or "auto").strip() or "auto",
+        host=(d.get("host") or "").strip(), path=(d.get("path") or "").strip(), header_type=(d.get("type") or "").strip(),
+        tls=(d.get("tls") or "").lower() in ("tls", "reality"),
+        sni=(d.get("sni") or "").strip(), alpn=(d.get("alpn") or "").strip(), fp=(d.get("fp") or "").strip(),
+        remark=(d.get("ps") or "").strip(), source=source)
+
+
+def _parse_vless(uri, source):
+    sp = up.urlsplit(uri)
+    q = _qs(sp.query)
+    return _node(type="vless", uuid=up.unquote(sp.username or ""), flow=q.get("flow", ""),
+                 pbk=q.get("pbk") or q.get("publickey") or "", sid=q.get("sid") or q.get("shortid") or "",
+                 source=source, **_common(sp, q))
+
+
+def _parse_trojan(uri, source):
+    sp = up.urlsplit(uri)
+    q = _qs(sp.query)
+    d = dict(_common(sp, q), tls=(q.get("security") or "tls").lower() != "none")   # 无 security 视为 tls
+    return _node(type="trojan", password=up.unquote(sp.username or ""), source=source, **d)
+
+
+def _parse_anytls(uri, source):
+    """仅用于旧 v2rayN 库迁移；免费源里的 anytls 仍按委员口径剔除。"""
+    sp = up.urlsplit(uri)
+    d = _common(sp, _qs(sp.query))
+    d["tls"] = True
+    return _node(type="anytls", password=up.unquote(sp.username or ""), source=source, **d)
+
+
+def _parse_ss(uri, source):
+    """ss:// 两种写法：SIP002（userinfo 可 base64 或明文）与全量 base64。"""
+    main, _, frag = uri[5:].partition("#")
+    if "?" in main:                   # 带 ?plugin= 的需要本地插件二进制，池里不收
+        main, _, query = main.partition("?")
+        if "plugin" in _qs(query): return None
+    if "@" in main:
+        userinfo, _, hostpart = main.rpartition("@")
+        decoded = up.unquote(userinfo)
+        try:
+            plain = _b64d(userinfo)
+            decoded = plain if ":" in plain else decoded
+        except Exception:
+            pass
+        method, _, password = decoded.partition(":")
+        hp = up.urlsplit("//" + hostpart)
+        host, port = hp.hostname, hp.port
+    else:                             # base64(method:pass@host:port)
+        method, _, tail = _b64d(main).partition(":")
+        password, _, hostport = tail.rpartition("@")
+        host, _, port = hostport.rpartition(":")
+        port = int(port or 0)
+    return _node(type="ss", server=host or "", port=int(port or 0), method=method.strip(),
+                 password=password, remark=up.unquote(frag), source=source)
+
+
+_PARSERS = {"vmess": _parse_vmess, "vless": _parse_vless, "trojan": _parse_trojan,
+            "ss": _parse_ss, "anytls": _parse_anytls}
+
+
+def parse_uri(uri, source=""):
+    """解析一条分享链接；不认识的协议或关键字段缺失返回 None。"""
+    if not uri or "://" not in uri: return None
+    fn = _PARSERS.get(uri.split("://", 1)[0].strip().lower())
+    if not fn: return None
+    try:
+        n = fn(uri, source)
+    except Exception:
+        return None
+    if not n: return None
+    cred = n["uuid"] if n["type"] in ("vmess", "vless") else n["password"]
+    return n if (cred and n["server"] and n["port"]) else None
+
+
+# sing-box 只认这几个 uTLS 指纹；订阅里常见 `fp=unsafe`（v2rayN 的写法）会让
+# 整个 pool.json 加载失败（FATAL: unknown uTLS fingerprint），这里统一收敛。
+_FP_OK = {"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq",
+          "random", "randomized"}
+
+
+def _fp(value):
+    """把订阅里的 uTLS 指纹映射到 sing-box 认识的值，未知的一律退回 chrome。"""
+    v = str(value or "").strip().lower()
+    if v in _FP_OK:
+        return v
+    if v in ("", "none", "unsafe"):  # unsafe 是 v2rayN 的“不模拟”，等价于不指定
+        return ""
+    return "chrome"
+
+
+def _tls_block(p):
+    """sing-box tls 段：reality 用 utls+reality，否则只在意 fp 时开 utls。"""
+    if not (p["tls"] or p["reality"]):
+        return None
+    tls = {"enabled": True, "server_name": p["sni"] or p["server"]}
+    fp = _fp(p["fp"])
+    if p["insecure"]: tls["insecure"] = True
+    if p["alpn"]: tls["alpn"] = [x for x in p["alpn"].split(",") if x]
+    if p["reality"] and p["pbk"]:
+        tls.update(reality={"enabled": True, "public_key": p["pbk"], "short_id": p["sid"]},
+                   utls={"enabled": True, "fingerprint": fp or "chrome"})
+    elif fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
+    return tls
+
+
+def _transport_block(p):
+    net, path, host = (p["net"] or "tcp").lower(), p["path"] or "/", p["host"]
+    if net == "ws":
+        return {"type": "ws", "path": path, "headers": {"Host": host} if host else {}}
+    if net == "httpupgrade":
+        return {"type": "httpupgrade", "host": host, "path": path}
+    if net == "grpc":
+        return {"type": "grpc", "service_name": path.lstrip("/")}
+    if net in ("h2", "http"):
+        return {"type": "http", "path": path, "host": [host] if host else []}
+    return None
+
+
+def to_singbox_outbound(node):
+    """节点 -> sing-box outbound；不支持返回 None。1.13 只认 shadowsocks 不认 ss；anytls 阶段 0 已验 schema。"""
+    p = parse_uri(node.get("raw_uri", ""), node.get("source", ""))
+    if not p: return None
+    t = p["type"]
+    ob = {"type": "shadowsocks" if t == "ss" else t, "tag": node["tag"],
+          "server": p["server"], "server_port": p["port"]}
+    if t == "vmess":
+        ob.update(uuid=p["uuid"], security=p["cipher"] or "auto", alter_id=int(p["alter_id"] or 0))
+    elif t == "vless":
+        ob["uuid"] = p["uuid"]
+        if p["flow"]: ob["flow"] = p["flow"]
+    elif t in ("trojan", "anytls"):
+        ob["password"] = p["password"]
+    elif t == "ss":
+        ob.update(method=p["method"], password=p["password"])
+    else:
+        return None
+    tls = None if t == "ss" else _tls_block(p)
+    if tls: ob["tls"] = tls
+    tr = _transport_block(p)
+    if tr: ob["transport"] = tr
+    return ob
+
+
+_NO_MANUAL = object()
+
+
+def _delay(n):
+    """节点的 delay_ms 转成 int；没有/非法返回 None。"""
+    v = (n or {}).get("delay_ms")
+    return int(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def _stamp():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _dead(n):
+    """上次测速是否已明确判死：last_ok 是假值但不是 None（False/0/空串）。
+
+    从没测过（None 或键不存在）不算死——没测过不能当不可用，要尊重用户的手选。
+    """
+    lv = (n or {}).get("last_ok")
+    return lv is not None and not lv
+
+
+def pick_exit(nodes, manual_tag=_NO_MANUAL):
+    """三级候选出口，返回 (tag 或 "auto", reason)。
+
+    1. manual：meta.manual_tag 指向的节点存在、启用、有延迟数值且上次测速未判死 → 用它；
+    2. fastest：启用且 last_ok=true 里 delay 最小的一条 → 用它（自动挑最快）；
+    3. fallback：都没有 → "auto"（交给 urltest）。
+    """
+    if manual_tag is _NO_MANUAL:
+        manual_tag = load_meta().get("manual_tag")
+    by_tag = {n.get("tag"): n for n in nodes if n.get("tag")}
+    m = by_tag.get(manual_tag) if manual_tag else None
+    if m and m.get("enabled") and _delay(m) is not None and not _dead(m):
+        return m["tag"], "manual"
+    ok = [n for n in nodes if n.get("enabled") and n.get("last_ok") and _delay(n) is not None]
+    if ok:
+        return min(ok, key=_delay)["tag"], "fastest"
+    return "auto", "fallback"
+
+
+def _api(path, method="GET", body=None, timeout=3.0):
+    """打 clash_api（回环一律绕开环境代理）。"""
+    req = ur.Request("http://%s%s" % (CLASH_API, path), method=method,
+                     data=None if body is None else json.dumps(body).encode("utf-8"),
+                     headers={"Content-Type": "application/json"})
+    with ur.build_opener(ur.ProxyHandler({})).open(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+    return json.loads(raw) if raw.strip() else {}
+
+
+def _api_put(path, body):
+    return _api(path, "PUT", body)
+
+
+def heal_exit(current=None, nodes=None):
+    """全量测速后的自动纠偏：当前出口不可用就换成「启用且 last_ok 里最快」的那条。
+
+    只改 clash_api 的 selector 与 meta.manual_tag，**不重建 pool.json、不重启内核**。
+    返回 {"changed", "from", "to", "delay", "log"|"error"}；log 是给面板写日志的一行中文。
+    """
+    nodes = load_nodes() if nodes is None else nodes
+    by_tag = {n.get("tag"): n for n in nodes if n.get("tag")}
+    if current is None:
+        try:
+            current = (_api("/proxies/proxy") or {}).get("now") or ""
+        except Exception as exc:
+            return {"changed": False, "error": "clash_api 读不到当前出口（%s），跳过自动纠偏" % type(exc).__name__}
+    cur = by_tag.get(current)
+    if cur and cur.get("enabled") and cur.get("last_ok") and _delay(cur) is not None:
+        return {"changed": False, "from": current, "to": current, "delay": _delay(cur)}
+    ok = [n for n in nodes if n.get("enabled") and n.get("last_ok") and _delay(n) is not None]
+    if not ok:
+        return {"changed": False, "from": current, "to": None,
+                "log": "节点池当前出口 %s 不可用，且没有可用备选" % (current or "未知")}
+    best = min(ok, key=_delay)
+    if best["tag"] == current:
+        return {"changed": False, "from": current, "to": current, "delay": _delay(best)}
+    _api_put("/proxies/proxy", {"name": best["tag"]})
+    set_manual(best["tag"])
+    return {"changed": True, "from": current, "to": best["tag"], "delay": _delay(best),
+            "log": "节点池自动换出口 %s (delay=%dms)，原 %s 不可用" % (
+                best["tag"], _delay(best), current or "未知")}
+
+
+def build_pool(nodes, port=DEFAULT_PORT, clash_api=CLASH_API, manual_tag=_NO_MANUAL,
+               write_picked=True):
+    """生成整份配置：每个 enabled 节点 1 条 + selector / urltest / direct / block。
+
+    selector 的 default 由 pick_exit() 三级候选决定（manual → fastest → auto），并把
+    选中的 tag / 原因 / 时间写回 nodes.json 的 meta（picked / picked_reason / picked_at）。
+    """
+    outbounds, tags = [], []
+    for n in nodes:
+        if not n.get("enabled"):
+            continue
+        ob = to_singbox_outbound(n)
+        if not ob:
+            print("[warn] 节点 %s(%s) 无法生成 outbound，已跳过" % (n.get("id"), n.get("type")), file=sys.stderr)
+            continue
+        outbounds.append(ob)
+        tags.append(ob["tag"])
+    picked, reason = pick_exit(nodes, manual_tag)
+    default = picked if (picked == "auto" or picked in tags) else ("auto" if tags else "direct")
+    if write_picked:
+        meta = load_meta()
+        meta.update({"picked": None if default in ("auto", "direct") else default,
+                     "picked_reason": reason, "picked_at": _stamp()})
+        save_nodes(list(nodes), None, meta)
+    outbounds += [{"type": "selector", "tag": "proxy", "outbounds": tags + ["auto"],
+                   "default": default},
+                  {"type": "urltest", "tag": "auto", "outbounds": tags or ["direct"], "url": DELAY_URL,
+                   "interval": "5m", "tolerance": 50},
+                  {"type": "direct", "tag": "direct"}, {"type": "block", "tag": "block"}]
+    return {
+        "log": {"level": "warn", "timestamp": True},
+        "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": int(port)}],
+        "outbounds": outbounds,
+        "route": {"final": "proxy"},
+        "experimental": {"clash_api": {"external_controller": clash_api}},
+    }
+
+
+def probe_tcp(host, port, timeout=2):
+    """粗筛：能否建立 TCP 连接。**不得**用它判断出口是否可用。"""
+    try:
+        socket.create_connection((host, int(port)), timeout=timeout).close()
+        return True
+    except Exception:
+        return False
+
+
+def clash_delay(tag, url=DELAY_URL, timeout=5000):
+    """经 clash_api 测单节点延迟（毫秒），不通返回 None。本轮只写函数、不要求跑。"""
+    api = "http://%s/proxies/%s/delay?url=%s&timeout=%d" % (
+        CLASH_API, ur.quote(str(tag), safe=""), ur.quote(url, safe=""), int(timeout))
+    try:
+        with ur.build_opener(ur.ProxyHandler({})).open(api, timeout=timeout / 1000.0 + 3) as r:
+            ms = json.loads(r.read().decode("utf-8")).get("delay")
+        return int(ms) if isinstance(ms, (int, float)) and ms > 0 else None
+    except Exception:
+        return None
+
+
+def load_meta(path=None):
+    """读 nodes.json 的 meta；旧纯数组格式或文件缺失时返回空 dict。"""
+    try:
+        with open(path or NODES_JSON, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data.get("meta") or {} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def load_nodes(path=None):
+    """读 nodes.json 的节点数组；兼容纯数组与 {meta,nodes} 两种格式。"""
+    try:
+        with open(path or NODES_JSON, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return []
+    data = data.get("nodes") if isinstance(data, dict) else data
+    return data if isinstance(data, list) else []
+
+
+def save_nodes(nodes, path=None, meta=None):
+    """原子写 JSON，避免半截文件被内核读到。
+
+    nodes.json 落 {meta, nodes}（meta 缺省沿用旧值）；pool.json 等其它路径原样落配置。
+    """
+    path = path or NODES_JSON
+    data = nodes
+    if os.path.basename(path).lower() == "nodes.json":
+        data = {"meta": load_meta(path) if meta is None else meta, "nodes": list(nodes)}
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+        fh.write("\n")
+    os.replace(path + ".tmp", path)
+
+
+def set_manual(tag, path=None):
+    """记住用户手动指定的出口节点（写 meta.manual_tag，供下次 build_pool 用）；传空则回到自动。"""
+    tag = (tag or "").strip() or None
+    meta = load_meta(path)
+    meta["manual_tag"] = tag
+    save_nodes(load_nodes(path), path, meta=meta)
+    return tag
+
+
+def v2rayn_nodes(db_path=None):
+    """只读打开 v2rayN 的 guiNDB.db，导出 ProfileItem 全部行（source=v2rayn, preserve=true）。
+
+    实测：Id 列恒 NULL、凭据在 Password；Path/Flow 列为空，真值在 TransportExtra.Path 与 ProtoExtra.Flow。
+    """
+    import sqlite3
+    db_path = db_path or V2RAYN_DB
+    if not os.path.isfile(db_path):
+        print("[warn] 旧库不存在，跳过: %s" % db_path, file=sys.stderr)
+        return []
+    con = sqlite3.connect("file:%s?mode=ro" % db_path.replace("\\", "/"), uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = list(con.execute("SELECT * FROM ProfileItem"))
+    finally:
+        con.close()
+    out = []
+    for row in rows:
+        ctype, net = int(row["ConfigType"] or 0), (row["Network"] or "tcp").lower()
+        host, port, remark, cred = row["Address"] or "", int(row["Port"] or 0), row["Remarks"] or "", row["Password"] or ""
+        tls, sni, fp = (row["StreamSecurity"] or "").lower(), row["Sni"] or "", row["Fingerprint"] or ""
+        extra = _json_or_empty(row["TransportExtra"])
+        if ctype == 5:                                   # VLESS
+            q = {"encryption": "none", "security": tls or "none", "type": net or "tcp"}
+            vals = (("sni", sni), ("fp", fp), ("path", extra.get("Path")), ("host", extra.get("Host")),
+                    ("flow", _json_or_empty(row["ProtoExtra"]).get("Flow")))
+            q.update({k: v for k, v in vals if v})
+            uri = "vless://%s@%s:%d?%s#%s" % (cred, host, port, up.urlencode(q, quote_via=up.quote), up.quote(remark))
+            ntype = "vless"
+        elif ctype == 1:                                 # VMess
+            body = {"v": "2", "ps": remark, "add": host, "port": str(port), "id": cred, "sni": sni, "fp": fp,
+                    "aid": str(row["AlterId"] or 0), "scy": "auto", "net": net or "tcp", "alpn": "",
+                    "type": extra.get("RawHeaderType") or "none", "host": extra.get("Host") or "",
+                    "path": extra.get("Path") or "", "tls": "tls" if tls else ""}
+            uri = "vmess://" + base64.b64encode(json.dumps(body).encode("utf-8")).decode("ascii")
+            ntype = "vmess"
+        elif ctype == 11:                                # anytls
+            q = dict(security="tls", **({"sni": sni} if sni else {}))
+            if _truthy(row["AllowInsecure"]): q["insecure"] = "1"
+            uri = "anytls://%s@%s:%d?%s#%s" % (cred, host, port, up.urlencode(q, quote_via=up.quote), up.quote(remark))
+            ntype = "anytls"
+        else:
+            print("[warn] 旧库 ConfigType=%s 未支持，跳过 %s" % (ctype, remark), file=sys.stderr)
+            continue
+        if not parse_uri(uri, "v2rayn"):
+            print("[warn] 旧库行解析失败: %s" % remark, file=sys.stderr)
+            continue
+        xhttp = net in ("xhttp", "splithttp")
+        out.append({
+            "id": "v2n-" + hashlib.sha1(uri.encode("utf-8")).hexdigest()[:12],
+            "tag": "v2n-%03d" % (len(out) + 1), "remark": remark, "type": ntype, "server": host,
+            "port": port, "enabled": not xhttp, "source": "v2rayn", "delay_ms": None,
+            "last_test": None, "last_ok": None, "raw_uri": uri,
+            "note": V2RAYN_NOTE if xhttp else "", "preserve": True,
+        })
+    return out
+
+
+def build(sources=None, use_probe=True, probe_timeout=2, keep_dead=False, out_dir=None,
+          db_path=None, include_v2rayn=True):
+    """抓源 -> 解析 -> 过滤 -> 去重 -> TCP 粗筛 -> 合并旧库 -> 写 nodes.json / pool.json。"""
+    db_path = db_path or V2RAYN_DB
+    stats = dict(raw=0, parsed=0, drop_scheme=0, drop_xhttp=0, drop_invalid=0, dup=0, tcp_ok=0, tcp_bad=0)
+    seen, nodes = set(), []
+    for source, uri in iter_subs(SUB_SOURCES if sources is None else sources):
+        stats["raw"] += 1
+        if uri.split("://", 1)[0].lower() in DROP_SCHEMES:
+            stats["drop_scheme"] += 1
+            continue
+        p = parse_uri(uri, source)
+        if not p:
+            stats["drop_invalid"] += 1
+            continue
+        if p["xhttp"]:
+            stats["drop_xhttp"] += 1
+            continue
+        stats["parsed"] += 1
+        key = hashlib.sha1(("%s|%s|%s|%s|%s" % (p["type"], p["server"].lower(), p["port"],
+                                                p["uuid"] or p["password"], p["net"])).encode()).hexdigest()
+        if key in seen:
+            stats["dup"] += 1
+            continue
+        seen.add(key)
+        nodes.append({
+            "id": "%s-%s" % (SRC_ABBR.get(source, "sub"), hashlib.sha1(uri.encode("utf-8")).hexdigest()[:10]),
+            "tag": "", "remark": p["remark"] or "%s:%d" % (p["server"], p["port"]), "type": p["type"],
+            "server": p["server"], "port": p["port"], "enabled": True, "source": source, "delay_ms": None,
+            "last_test": None, "last_ok": None, "raw_uri": uri, "note": ""})
+    if use_probe and nodes:
+        with ThreadPoolExecutor(max_workers=32) as ex:
+            oks = list(ex.map(lambda n: probe_tcp(n["server"], n["port"], probe_timeout), nodes))
+        kept = []
+        for n, ok in zip(nodes, oks):
+            stats["tcp_ok" if ok else "tcp_bad"] += 1
+            if not ok:
+                n["enabled"], n["note"] = False, "TCP 粗筛不通"
+            if ok or keep_dead: kept.append(n)   # 默认丢弃不通节点：委员红线「节点总数 <=100」
+        nodes = kept
+    nodes += v2rayn_nodes(db_path) if include_v2rayn else []
+    out_dir = out_dir or POOL_DIR
+    nodes_path, pool_path = os.path.join(out_dir, "nodes.json"), os.path.join(out_dir, "pool.json")
+    prev = {n.get("raw_uri"): n for n in load_nodes(nodes_path) if n.get("raw_uri")}
+    used, seq = set(), collections.Counter()
+    for n in prev.values():   # 先占掉上一轮出现过的全部 tag：消失节点的号不许被新节点顶替
+        t = n.get("tag") or ""
+        if t:
+            used.add(t)
+            ab, _, num = t.rpartition("-")
+            if ab and num.isdigit():
+                seq[ab] = max(seq[ab], int(num))
+    for n in nodes:       # tag 按 raw_uri 沿用上一轮：订阅重建不该让「pd-006」悄悄指向另一条节点
+        t = (prev.get(n.get("raw_uri")) or {}).get("tag") or ""
+        if t:
+            n["tag"] = t
+    for n in nodes:       # 新出现的节点按来源续编号，避开已占用的 tag
+        if n["tag"]:
+            continue
+        ab = SRC_ABBR.get(n["source"], "sub")
+        while True:
+            seq[ab] += 1
+            cand = "%s-%03d" % (ab, seq[ab])
+            if cand not in used:
+                n["tag"] = cand
+                used.add(cand)
+                break
+    if prev:              # 订阅重建不该忘掉「哪条上次是通的」：按 raw_uri 把测速结果带过来
+        for n in nodes:
+            p = prev.get(n.get("raw_uri"))
+            if p:
+                for k in ("delay_ms", "last_test", "last_ok"):
+                    if p.get(k) is not None:
+                        n[k] = p[k]
+    save_nodes(nodes, nodes_path)
+    pool = build_pool(nodes)
+    save_nodes(pool, pool_path)
+    by_src = dict(collections.Counter(n["source"] for n in nodes))
+    print("[build] raw=%d parsed=%d drop_scheme=%d drop_xhttp=%d invalid=%d dup=%d tcp_ok=%d tcp_bad=%d" % (
+        stats["raw"], stats["parsed"], stats["drop_scheme"], stats["drop_xhttp"], stats["drop_invalid"],
+        stats["dup"], stats["tcp_ok"], stats["tcp_bad"]))
+    print("[build] nodes=%d enabled=%d by_source=%s" % (
+        len(nodes), sum(1 for n in nodes if n["enabled"]), json.dumps(by_src, ensure_ascii=False, sort_keys=True)))
+    print("[build] outbounds=%d (=enabled+4) wrote %s , %s" % (
+        len(pool["outbounds"]), nodes_path, pool_path))
+    return nodes, pool, stats
+
+
+def main(argv):
+    """CLI：build 生成 nodes.json 与 pool.json；其余参数打印用法。"""
+    args = argv[1:]
+    if args[:1] == ["build"]:
+        build(use_probe="--no-probe" not in args, keep_dead="--keep-dead" in args,
+              out_dir=args[args.index("--out") + 1] if "--out" in args else None)
+        return 0
+    print("用法: nodes.py build [--no-probe] [--keep-dead] [--out DIR]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

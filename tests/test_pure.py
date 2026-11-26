@@ -1,0 +1,114 @@
+"""纯函数测试：端口改写与 PAC 渲染。不启动进程、不碰注册表。
+
+运行：
+    python -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from lib import ports  # noqa: E402
+import pac  # noqa: E402
+
+
+class TestReplaceValue(unittest.TestCase):
+    def test_int(self):
+        self.assertEqual(ports.replace_port_in_value(1080, 17890), 17890)
+
+    def test_host_port_string(self):
+        self.assertEqual(ports.replace_port_in_value("127.0.0.1:1080", 17890), "127.0.0.1:17890")
+
+    def test_scheme_host_port(self):
+        self.assertEqual(ports.replace_port_in_value("socks://127.0.0.1:1080", 17890), "socks://127.0.0.1:17890")
+
+    def test_unknown(self):
+        self.assertIsNone(ports.replace_port_in_value("not-a-port", 17890))
+        self.assertIsNone(ports.replace_port_in_value(True, 17890))
+        self.assertIsNone(ports.replace_port_in_value(None, 17890))
+
+
+class TestSetByPath(unittest.TestCase):
+    def test_json_nested(self):
+        text = json.dumps({"socks5": {"listen": 1080}, "outbounds": [{"server_port": 443}]})
+        out, changes = ports.set_port_by_path(text, "socks5.listen", 17890)
+        self.assertEqual(json.loads(out)["socks5"]["listen"], 17890)
+        self.assertEqual(json.loads(out)["outbounds"][0]["server_port"], 443)  # 远端端口不能动
+        self.assertTrue(changes)
+
+    def test_yaml_flat(self):
+        text = "mixed-port: 1080\nallow-lan: true\n"
+        out, changes = ports.set_port_by_path(text, "mixed-port", 17890)
+        self.assertIn("mixed-port: 17890", out)
+        self.assertTrue(changes)
+
+    def test_missing_path(self):
+        # 路径不存在时抛错（core 侧会捕获成可读错误），不会静默改错东西
+        with self.assertRaises((KeyError, ValueError)):
+            ports.set_port_by_path("{}", "a.b.c", 17890)
+
+
+class TestRewrite(unittest.TestCase):
+    def test_yaml_only_listen_keys(self):
+        text = "mixed-port: 1080\nsocks-port: 1080\nserver-port: 443\n"
+        out, changes = ports.rewrite_yaml_ports(text, 17890)
+        self.assertIn("mixed-port: 17890", out)
+        self.assertIn("socks-port: 17890", out)
+        self.assertIn("server-port: 443", out)  # 不能误改
+        self.assertEqual(len(changes), 2)
+
+    def test_json_keeps_one_inbound(self):
+        obj = {
+            "inbounds": [
+                {"type": "socks", "port": 1080},
+                {"type": "mixed", "port": 1080},
+            ],
+            "outbounds": [{"type": "direct"}],
+        }
+        out, changes = ports.rewrite_json_ports(json.dumps(obj), 17890)
+        data = json.loads(out)
+        self.assertEqual(len(data["inbounds"]), 1)
+        self.assertEqual(data["inbounds"][0]["port"], 17890)
+        self.assertTrue(any("移除多余入站" in c for c in changes))
+
+    def test_json_top_level_keys(self):
+        obj = {"mixed-port": 1080, "socks-port": 1080, "log-level": "info"}
+        out, _ = ports.rewrite_json_ports(json.dumps(obj), 17890)
+        data = json.loads(out)
+        self.assertEqual(data["mixed-port"], 17890)
+        self.assertEqual(data["socks-port"], 17890)
+        self.assertEqual(data["log-level"], "info")
+
+    def test_auto_detect(self):
+        j, cj = ports.rewrite_ports('{"mixed-port": 1080}', 17890)
+        y, cy = ports.rewrite_ports("mixed-port: 1080\n", 17890)
+        self.assertEqual(json.loads(j)["mixed-port"], 17890)
+        self.assertIn("17890", y)
+        self.assertTrue(cj and cy)
+
+    def test_no_change_returns_original(self):
+        text = "allow-lan: true\n"
+        out, changes = ports.rewrite_ports(text, 17890)
+        self.assertEqual(out, text)
+        self.assertEqual(changes, [])
+
+
+class TestPacRender(unittest.TestCase):
+    def test_render_substitutes_port(self):
+        body = pac.render(17890).decode("utf-8")
+        self.assertIn("FindProxyForURL", body)
+        self.assertIn("127.0.0.1:17890", body)
+        self.assertNotIn("__PROXY__", body)
+
+    def test_render_other_port(self):
+        body = pac.render(12345).decode("utf-8")
+        self.assertIn("127.0.0.1:12345", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

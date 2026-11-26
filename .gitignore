@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+runtime/
+temp/
+*.log
+kernels/*/config.*
+kernels/*/*.yaml
+kernels/
+
+# 个人资料与本地状态
+.local/
+config.json.bak
