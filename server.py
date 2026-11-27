@@ -210,6 +210,11 @@ def main():
     svc = C.config["service"]
     bind = "0.0.0.0" if svc.get("allow_lan") else svc.get("bind", "127.0.0.1")
     port = int(svc["port"])
+    # fail-closed：监听 0.0.0.0 却不开令牌，等于把面板暴露给整个局域网。
+    if svc.get("allow_lan"):
+        token, created = C.ensure_lan_auth()
+        print(f"open LAN: token auth {'enabled (new token)' if created else 'active'}; "
+              f"requests need Authorization: Bearer {token}")
     # 可选 --port N：只覆盖本次绑定的端口（验收时在 8802 起临时实例，不动 config.json）
     argv = sys.argv[1:]
     if "--port" in argv:

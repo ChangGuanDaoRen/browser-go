@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from lib import ports  # noqa: E402
+import core  # noqa: E402
 import pac  # noqa: E402
 
 
@@ -62,7 +63,8 @@ class TestRewrite(unittest.TestCase):
         self.assertIn("server-port: 443", out)  # 不能误改
         self.assertEqual(len(changes), 2)
 
-    def test_json_keeps_one_inbound(self):
+    def test_json_keeps_all_inbounds_and_moves_conflicts(self):
+        """多入站配置不能被删：撞端口的那个挪位，其余原样保留。"""
         obj = {
             "inbounds": [
                 {"type": "socks", "port": 1080},
@@ -72,9 +74,21 @@ class TestRewrite(unittest.TestCase):
         }
         out, changes = ports.rewrite_json_ports(json.dumps(obj), 17890)
         data = json.loads(out)
-        self.assertEqual(len(data["inbounds"]), 1)
-        self.assertEqual(data["inbounds"][0]["port"], 17890)
-        self.assertTrue(any("移除多余入站" in c for c in changes))
+        self.assertEqual(len(data["inbounds"]), 2)
+        by_type = {ib["type"]: ib["port"] for ib in data["inbounds"]}
+        self.assertEqual(by_type["mixed"], 17890)
+        self.assertEqual(by_type["socks"], 1081)
+        self.assertTrue(any("挪位" in c for c in changes))
+
+    def test_json_distinct_inbound_ports_untouched(self):
+        obj = {"inbounds": [
+            {"type": "mixed", "port": 1080},
+            {"type": "socks", "port": 1090},
+        ]}
+        out, _ = ports.rewrite_json_ports(json.dumps(obj), 17890)
+        data = json.loads(out)
+        by_type = {ib["type"]: ib["port"] for ib in data["inbounds"]}
+        self.assertEqual(by_type, {"mixed": 17890, "socks": 1090})
 
     def test_json_top_level_keys(self):
         obj = {"mixed-port": 1080, "socks-port": 1080, "log-level": "info"}
@@ -112,3 +126,22 @@ class TestPacRender(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestShouldRevive(unittest.TestCase):
+    """启动自愈判定：主动关闭不再起回，异常退出仍然起回。"""
+
+    def test_normal_crash_revives(self):
+        st = {"kernel_pid": 4242, "system_proxy_modified": True}
+        self.assertTrue(core.should_revive(st, False))
+
+    def test_clean_exit_does_not_revive(self):
+        st = {"kernel_pid": 4242, "system_proxy_modified": True, "clean_exit": True}
+        self.assertFalse(core.should_revive(st, False))
+
+    def test_kernel_alive_does_not_touch(self):
+        st = {"kernel_pid": 4242, "system_proxy_modified": True}
+        self.assertFalse(core.should_revive(st, True))
+
+    def test_no_trace_does_not_revive(self):
+        self.assertFalse(core.should_revive({}, False))
+        self.assertFalse(core.should_revive({"system_proxy_modified": False}, False))

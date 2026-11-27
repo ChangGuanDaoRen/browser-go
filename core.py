@@ -184,6 +184,16 @@ def proc_info(pid):
         k32.CloseHandle(h)
 
 
+def should_revive(st, kalive):
+    """启动时是否要把上次的内核自愈起回（纯判定，便于单测）。
+
+    三种情况不起回：内核还活着（不抢）、没有留下任何痕迹（本来就没开）、
+    上次是主动退出（stop() 或关窗处理器写了 clean_exit=True）。
+    被强杀 / 断电时 clean_exit 不会被写，仍然按「异常退出」恢复。
+    """
+    return (not kalive) and bool(st.get("system_proxy_modified") or st.get("kernel_pid"))         and not st.get("clean_exit")
+
+
 def same_path(a, b):
     if not a or not b:
         return False
@@ -307,6 +317,7 @@ def _console_ctrl(event):
         owner = _CORE_OWNER
         if owner is not None:
             owner.restore_proxy()   # 不取 self.lock，可在事件线程里安全调用
+            owner.mark_clean_exit()  # 主动关窗 = 真的关，下次启动不再自愈起回
     except Exception:
         pass
     _ctrl_exit_now()
@@ -403,7 +414,7 @@ class Core:
         # 内核作为孤儿仍存活时不碰，那种情况 _migrate_proxy_objects() 刚按 active_objects 重建过作用域。
         kpid = self.st.get("kernel_pid")
         kalive = bool(kpid) and proc_info(kpid)[1]
-        if not kalive and (self.st.get("system_proxy_modified") or kpid):
+        if should_revive(self.st, kalive):
             why = ""
             preset = str(self.st.get("kernel_preset") or "").strip()
             if not preset:
@@ -572,6 +583,19 @@ class Core:
     def _save_state(self):
         _write_json_atomic(STATE_PATH, self.st)
 
+    def mark_clean_exit(self):
+        """关窗处理器专用：把「主动退出」写进 state。
+
+        自愈逻辑（__init__ 里）只看 kernel_pid 与 system_proxy_modified，无法区分
+        「被强杀」和「用户点 X 关窗」。这个标记补上这一位：主动关 = 真的关，
+        下次启动不自动起回内核；被强杀时标记不会被写，仍然自动恢复。
+        """
+        try:
+            self.st["clean_exit"] = True
+            self._save_state()
+        except Exception:
+            pass
+
     def log(self, msg):
         """只记动作与来源标识，不写 URL 原文、节点内容或凭据。"""
         line = f"{_now()} | {msg}"
@@ -584,6 +608,23 @@ class Core:
 
     def log_tail(self, n=80):
         return list(self.logs)[-int(n):]
+
+    def ensure_lan_auth(self):
+        """开放 LAN（绑 0.0.0.0）时必须带令牌，否则局域网内任何人能操作面板。
+
+        没开认证就生成一个并落盘，返回 (token, created)。只在面板启动时调用。
+        """
+        svc = self.config.get("service") or {}
+        if svc.get("auth_enabled") and svc.get("auth_token"):
+            return svc.get("auth_token"), False
+        token = secrets.token_urlsafe(24)
+        cfg = json.loads(json.dumps(self.config))
+        cfg.setdefault("service", {})
+        cfg["service"]["auth_enabled"] = True
+        cfg["service"]["auth_token"] = token
+        self.save_config(cfg)
+        self.log("allow_lan=true：已自动开启面板令牌认证")
+        return token, True
 
     def save_config(self, new_cfg):
         if not isinstance(new_cfg, dict):
@@ -851,17 +892,31 @@ class Core:
         self.st[exe_key] = ""
         self._save_state()
 
-    def _kill_owned_pid(self, pid, label):
+    def _kill_owned_pid(self, pid, label, expect_exe=None):
+        """只杀确实是本面板拉起的进程：先比映像路径，杀完回读。
+
+        只按 PID 调 taskkill 有两个坑：PID 被系统复用时误杀无关进程；
+        taskkill 失败（进程已退出 / 权限不足）时状态被提前清掉。
+        """
         if not pid:
             return
-        if not proc_info(pid)[1]:
+        exe, alive = proc_info(pid)
+        if not alive:
+            return
+        if expect_exe and not same_path(exe, expect_exe):
+            self.log(f"跳过 {label} pid={pid}：进程映像不符（实际 {exe or '未知'}），不杀")
             return
         try:
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
                            capture_output=True, timeout=10)
-            self.log(f"已停止 {label} pid={pid}")
         except Exception as e:
             self.log(f"停止 {label} 失败：{e}")
+            return
+        exe2, alive2 = proc_info(pid)
+        if alive2:
+            self.log(f"停止 {label} 未生效：pid={pid} 仍在运行")
+        else:
+            self.log(f"已停止 {label} pid={pid}")
 
     def _apply_scope(self, port, protocol):
         """按 proxy.active_objects 把统一端口挂到「被代理对象」上（多对象）。
@@ -896,7 +951,7 @@ class Core:
             if b.get("obj_id") in active and proc_info(b.get("pid"))[1]:
                 keep.append(b)
             else:
-                self._kill_owned_pid(b.get("pid"), b.get("name") or "浏览器")
+                self._kill_owned_pid(b.get("pid"), b.get("name") or "浏览器", b.get("exe"))
         for oid in active:
             if oid in ("system", "none"):
                 continue
@@ -1043,6 +1098,7 @@ class Core:
                 "config_source": src,
                 "config_sha256": sha,
                 "port_changes": changes, "port_warning": warning,
+                "clean_exit": False,
             })
             self._save_state()
             self.log(f"启动内核 preset={preset_id} pid={proc.pid} port={port} 端口改写={len(changes)} 处")
@@ -1067,7 +1123,7 @@ class Core:
             # 顺序固定：还原系统代理 -> 停所有浏览器对象 -> 停内核 -> 收临时配置副本
             self.restore_proxy()
             for b in (self.st.get("browser_pids") or []):
-                self._kill_owned_pid(b.get("pid"), b.get("name") or "浏览器")
+                self._kill_owned_pid(b.get("pid"), b.get("name") or "浏览器", b.get("exe"))
             self.st["browser_pids"] = []
             self.st["browser_profile"] = ""
             self.st["browser_proxy"] = ""
@@ -1081,6 +1137,7 @@ class Core:
             self.st["started_at"] = ""
             self.st["port_changes"] = []
             self.st["port_warning"] = ""
+            self.st["clean_exit"] = True
             self._save_state()
             self.log("停止完成")
             return {"ok": True}

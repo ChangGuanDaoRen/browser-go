@@ -98,7 +98,9 @@ def rewrite_json_ports(text, port):
                 obj[key] = port
                 changes.append(f"{key} -> {port}")
         ibs = obj.get("inbounds") or []
-        # 同一时刻一个端口只能被一个入站占用：只改一个（优先 mixed/http），其余删掉。
+        # 同一时刻一个端口只能被一个入站占用：选中一个入站改成统一端口，
+        # 其它入站**保留**，只把原本与它撞端口的那几个挪到相邻空闲端口。
+        # （旧版直接删掉多余入站，会破坏本来就允许多入站的内核配置。）
         target = None
         for ib in ibs:
             if isinstance(ib, dict) and str(ib.get("protocol") or ib.get("type") or "").lower() in ("mixed", "http"):
@@ -110,18 +112,26 @@ def rewrite_json_ports(text, port):
                     target = ib
                     break
         if target is not None:
+            old_port = target.get("port") if isinstance(target.get("port"), int) else None
             for key in JSON_INBOUND_PORT_KEYS:
                 if isinstance(target.get(key), int):
                     target[key] = port
                     changes.append(f"inbounds.{key} -> {port}")
-        if target is not None and isinstance(obj.get("inbounds"), list):
-            rest = [ib for ib in obj["inbounds"] if ib is not target]
-            if rest:
-                obj["inbounds"] = [target]
-                for ib in rest:
+            used = {port}
+            for ib in ibs:
+                if ib is target or not isinstance(ib, dict):
+                    continue
+                p = ib.get("port")
+                if not isinstance(p, int):
+                    continue
+                if p == port or (old_port is not None and p == old_port):
+                    newp = p + 1
+                    while newp in used:
+                        newp += 1
+                    ib["port"] = newp
+                    used.add(newp)
                     proto = ib.get("protocol") or ib.get("type") or "?"
-                    p0 = ib.get("port") if isinstance(ib.get("port"), int) else "?"
-                    changes.append(f"移除多余入站 {proto}@{p0}（避免保留段/占用导致启动即退出）")
+                    changes.append(f"inbounds 端口冲突挪位 {proto}@{p} -> {newp}（保留该入站）")
     if not changes:
         return text, []
     return json.dumps(obj, ensure_ascii=False, indent=2), changes
